@@ -3,7 +3,7 @@ import asyncio
 import functools
 import logging
 from contextlib import asynccontextmanager
-from typing import Optional, Callable, Union, Awaitable, Any, List
+from typing import Optional, Callable, Union, Awaitable, Any, List, Iterable, Tuple
 import iris
 from iris import PySystemMessage
 from fastapi import FastAPI
@@ -11,18 +11,22 @@ from fastapi import FastAPI
 # Conditional import for robust JSON fallback
 try:
     import orjson
+
     HAS_ORJSON = True
 except ImportError:
     import json
+
     HAS_ORJSON = False
 
 # Internal logger for handling serialization fallbacks silently
 logger = logging.getLogger("fastapi_iris")
 
+
 class FastAPIIris:
     """
     FastAPI extension to integrate the Iris distributed runtime fabric.
     """
+
     # Re-expose core Iris components directly on the class for convenience
     PySystemMessage = PySystemMessage
 
@@ -79,15 +83,22 @@ class FastAPIIris:
                 if HAS_ORJSON:
                     return orjson.loads(msg)
                 else:
-                    return json.loads(msg.decode('utf-8'))
+                    return json.loads(msg.decode("utf-8"))
             except Exception:
-                pass # Fallback to raw message if decoding fails
+                pass  # Fallback to raw message if decoding fails
         return msg
 
-    def actor(self, name: str, budget: int = 100, release_gil: bool = False, auto_json: bool = True):
+    def actor(
+        self,
+        name: str,
+        budget: int = 100,
+        release_gil: bool = False,
+        auto_json: bool = True,
+    ):
         """
         Decorator to automatically spawn and register a push actor on startup.
         """
+
         def decorator(fn):
             @functools.wraps(fn)
             def wrapped_handler(msg: Union[bytes, PySystemMessage]):
@@ -104,12 +115,20 @@ class FastAPIIris:
             else:
                 setup(self.rt)
             return fn
+
         return decorator
 
-    def supervised_actor(self, path: str, budget: int = 100, strategy: str = "restartone", auto_json: bool = True):
+    def supervised_actor(
+        self,
+        path: str,
+        budget: int = 100,
+        strategy: str = "restartone",
+        auto_json: bool = True,
+    ):
         """
         Decorator to automatically create a path-scoped supervisor and spawn a worker.
         """
+
         def decorator(fn):
             @functools.wraps(fn)
             def wrapped_handler(msg: Union[bytes, PySystemMessage]):
@@ -133,6 +152,7 @@ class FastAPIIris:
             else:
                 setup(self.rt)
             return fn
+
         return decorator
 
     def _prepare_payload(self, payload: Any) -> bytes:
@@ -142,21 +162,28 @@ class FastAPIIris:
         """
         if isinstance(payload, bytes):
             return payload
+        if isinstance(payload, (bytearray, memoryview)):
+            return bytes(payload)
         if isinstance(payload, str):
-            return payload.encode('utf-8')
+            return payload.encode("utf-8")
 
         try:
             if HAS_ORJSON:
                 return orjson.dumps(payload)
             else:
-                return json.dumps(payload).encode('utf-8')
+                return json.dumps(payload).encode("utf-8")
         except Exception as e:
             try:
                 logger.error(f"Iris payload preparation failed for JSON: {e}")
-                return str(payload).encode('utf-8')
+                return str(payload).encode("utf-8")
             except Exception as inner_e:
                 logger.error(f"Iris payload string-cast failed: {inner_e}")
                 return b""
+
+    def _prepare_payloads(self, payloads: Iterable[Any]) -> Iterable[bytes]:
+        """Prepare multiple payloads for batched send APIs."""
+        for payload in payloads:
+            yield self._prepare_payload(payload)
 
     def cast(self, target: Union[str, int], payload: Any) -> bool:
         """
@@ -183,23 +210,38 @@ class FastAPIIris:
         """Spawn a push-based actor (green-thread)."""
         return self.rt.spawn(handler, budget=budget, release_gil=release_gil)
 
-    def spawn_py_handler_bounded(self, handler, budget: int, capacity: int, release_gil: bool = False) -> int:
+    def spawn_py_handler_bounded(
+        self, handler, budget: int, capacity: int, release_gil: bool = False
+    ) -> int:
         """Spawn a Python handler with a bounded mailbox capacity."""
         return self.rt.spawn_py_handler_bounded(handler, budget, capacity, release_gil)
 
-    def spawn_virtual(self, handler, budget: int = 100, idle_timeout_ms: Optional[int] = None) -> int:
+    def spawn_virtual(
+        self, handler, budget: int = 100, idle_timeout_ms: Optional[int] = None
+    ) -> int:
         """Reserve a PID and lazily activate the actor on first message."""
-        return self.rt.spawn_virtual(handler, budget=budget, idle_timeout_ms=idle_timeout_ms)
+        return self.rt.spawn_virtual(
+            handler, budget=budget, idle_timeout_ms=idle_timeout_ms
+        )
 
     def spawn_with_mailbox(self, handler, budget: int = 100) -> int:
         """Spawn a pull-based actor running in a dedicated OS thread."""
         return self.rt.spawn_with_mailbox(handler, budget=budget)
 
-    def spawn_child(self, parent: int, handler, budget: int = 100, release_gil: bool = False) -> int:
+    def spawn_child(
+        self, parent: int, handler, budget: int = 100, release_gil: bool = False
+    ) -> int:
         """Spawn a new actor whose lifetime is tied to `parent`."""
         return self.rt.spawn_child(parent, handler, budget, release_gil)
 
-    def spawn_child_pool(self, parent: int, handler, workers: int, budget: int = 100, release_gil: bool = False):
+    def spawn_child_pool(
+        self,
+        parent: int,
+        handler,
+        workers: int,
+        budget: int = 100,
+        release_gil: bool = False,
+    ):
         """Spawn a persistent pool of child actors tied to `parent`."""
         return self.rt.spawn_child_pool(parent, handler, workers, budget, release_gil)
 
@@ -213,9 +255,20 @@ class FastAPIIris:
         """Send user data to a PID (automatically serializes to bytes)."""
         return self.rt.send(pid, self._prepare_payload(data))
 
+    def send_many(self, pid: int, payloads: Iterable[Any]) -> int:
+        """Batch-send payloads to a PID (automatically serializes each payload)."""
+        return self.rt.send_many(pid, self._prepare_payloads(payloads))
+
     def send_named(self, name: str, data: Any) -> bool:
         """Resolve and send by registered name (automatically serializes to bytes)."""
         return self.rt.send_named(name, self._prepare_payload(data))
+
+    def send_named_many(self, name: str, payloads: Iterable[Any]) -> int:
+        """Resolve a named actor and batch-send payloads; returns accepted count."""
+        pid = self.rt.resolve(name)
+        if pid:
+            return self.rt.send_many(pid, self._prepare_payloads(payloads))
+        return 0
 
     def send_after(self, pid: int, delay_ms: int, data: Any) -> int:
         """Schedule a one-shot message to be sent after `delay_ms` milliseconds."""
@@ -236,6 +289,20 @@ class FastAPIIris:
     def send_buffer(self, pid: int, buffer_id: int) -> bool:
         """Zero-Copy send via Buffer ID."""
         return self.rt.send_buffer(pid, buffer_id)
+
+    def mailbox_backpressure(self, pid: int) -> Optional[str]:
+        """Return inferred mailbox backpressure level (NORMAL, HIGH, CRITICAL)."""
+        return self.rt.mailbox_backpressure(pid)
+
+    def send_with_backpressure(self, pid: int, data: Any) -> Tuple[bool, Optional[str]]:
+        """Send payload and return send result with current backpressure level."""
+        return self.rt.send_with_backpressure(pid, self._prepare_payload(data))
+
+    def send_user_with_backpressure(
+        self, pid: int, data: Any
+    ) -> Tuple[bool, Optional[str]]:
+        """Send payload through user-send path and return backpressure feedback."""
+        return self.rt.send_user_with_backpressure(pid, self._prepare_payload(data))
 
     # --- Local Registry ---
 
@@ -371,14 +438,26 @@ class FastAPIIris:
         """Return the number of queued user messages for the actor with `pid`."""
         return self.rt.mailbox_size(pid)
 
-    async def selective_recv(self, pid: int, matcher: Callable, timeout: Optional[float] = None, auto_json: bool = True) -> Any:
+    async def selective_recv(
+        self,
+        pid: int,
+        matcher: Callable,
+        timeout: Optional[float] = None,
+        auto_json: bool = True,
+    ) -> Any:
         """Awaitable selective receive for async FastAPI routes."""
         res = await self.rt.selective_recv(pid, matcher, timeout)
         if res is not None and auto_json:
             return self._parse_payload(res)
         return res
 
-    def selective_recv_blocking(self, pid: int, matcher: Callable, timeout: Optional[float] = None, auto_json: bool = True) -> Optional[Any]:
+    def selective_recv_blocking(
+        self,
+        pid: int,
+        matcher: Callable,
+        timeout: Optional[float] = None,
+        auto_json: bool = True,
+    ) -> Optional[Any]:
         """Blocking convenience wrapper around `selective_recv` for sync code."""
         res = self.rt.selective_recv_blocking(pid, matcher, timeout)
         if res is not None and auto_json:

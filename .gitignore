@@ -2,7 +2,6 @@
 .pytest_cache/
 examples/
 __pycache__/
-tests/
 
 *.egg-info/
 .eggs/

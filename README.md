@@ -13,7 +13,8 @@ Bring the power of Erlang-style actors and a distributed service mesh to your Fa
   * **Async-First Design**: Optimized for the FastAPI event loop, providing non-blocking utilities like `selective_recv` for high-concurrency request-response patterns.
   * **Zero-Boilerplate Actors**: Use the `@actor` decorator to spin up background workers that process events outside the web request cycle.
   * **Self-Healing Workers**: Use `@supervised_actor` to create path-scoped actors that the Iris runtime automatically restarts if they crash.
-  * **Seamless Serialization**: Automatically serializes Python dictionaries into JSON bytes (supporting `orjson`) for routing to registered actors.
+  * **Seamless Serialization**: Automatically serializes Python payloads into JSON bytes (supporting `orjson`) while preserving raw `bytes`/`bytearray`/`memoryview` payloads.
+  * **Batch & Backpressure Messaging**: Use `send_many`/`send_named_many` for batched delivery and `send_with_backpressure` for feedback during bursts.
   * **Distributed Mesh Ready**: Communicate across server boundaries using Iris's built-in TCP mesh protocol.
 
 -----
@@ -69,6 +70,12 @@ async def track_event(data: dict):
     # Fire-and-forget to the background actor
     iris_ext.cast("logger", data)
     return {"status": "sent to logger"}
+
+@app.post("/log/batch")
+async def track_event_batch(items: list[dict]):
+    # Batch-send events to the named actor
+    accepted = iris_ext.send_named_many("logger", items)
+    return {"accepted": accepted}
 
 @app.post("/pay")
 async def process_payment(amount: int):

@@ -79,7 +79,11 @@ The worker is automatically registered at `{path}/worker`. You can target it usi
 
 ## 3\. Smart Send Helpers
 
-These helpers handle serialization (`dict`/`list` → JSON `bytes`) automatically.
+These helpers handle serialization (`dict`/`list` -> JSON `bytes`) automatically.
+
+Notes:
+- `bytes`, `bytearray`, and `memoryview` are passed through as raw bytes payloads.
+- Non-bytes payloads are encoded as JSON (or `str(payload)` fallback when JSON fails).
 
 ### `cast(target, payload)`
 
@@ -98,6 +102,19 @@ Sends a payload to an actor registered at a specific **hierarchical path**.
 iris_ext.cast_path("/svc/payments/worker", {"amount": 50})
 ```
 
+### Batch helpers
+
+`send_many(pid, payloads)` and `send_named_many(name, payloads)` serialize each payload and send as a batch, returning the number accepted by Iris.
+
+```python
+accepted = iris_ext.send_many(pid, [
+    {"event": "a"},
+    b"already-bytes",
+    memoryview(b"mv"),
+])
+print("accepted", accepted)
+```
+
 -----
 
 ## 4\. Spawning Actors
@@ -114,6 +131,14 @@ Use these for manual control over actor lifetimes.
 -----
 
 ## 5\. Messaging & Timers
+
+### Direct send helpers
+
+```python
+iris_ext.send(pid, {"event": "single"})
+iris_ext.send_named("logger", {"event": "named"})
+iris_ext.send_named_many("logger", [{"i": 1}, {"i": 2}])
+```
 
 ### Timers
 
@@ -138,6 +163,16 @@ async def wait_reply():
     # Await a message that matches the criteria
     msg = await iris_ext.selective_recv(my_pid, lambda m: m.get("id") == 123, timeout=5.0)
     return {"msg": msg}
+```
+
+### Backpressure-aware send
+
+```python
+ok, level = iris_ext.send_with_backpressure(pid, {"event": "burst"})
+print(ok, level)  # level: NORMAL | HIGH | CRITICAL | None
+
+size = iris_ext.mailbox_size(pid)
+bp = iris_ext.mailbox_backpressure(pid)
 ```
 
 -----
